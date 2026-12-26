@@ -1,0 +1,9 @@
+program,particles,turns_per_second
+original,65536,1036
+quicker,65536,4595
+simple,65536,96174
+tracker,65536,581852
+original,1048576,605
+quicker,1048576,2011
+simple,1048576,57798
+tracker,1048576,309153

@@ -1,0 +1,66 @@
+--- a/kernel.cu
++++ b/kernel.cu
+@@ -37,13 +37,14 @@
+ __global__ void hist_normalise(int *hist_ct, float *parameters, float *final_area)
+ {
+       
+-      final_area[0] = 0;
++      float area = 0;
+       float stepsize = (parameters[1] - parameters[0])/NUM_BINS	;
+ 
+       for(int i=0;i<NUM_BINS;i++)
+       {
+-        final_area[0] += hist_ct[i]*stepsize;
++        area += hist_ct[i]*stepsize;
+       }
++      final_area[0] = area;
+ 
+         
+ }
+@@ -139,9 +140,10 @@
+ __global__ void sumhist(int *hist_ct, int *hist_temp)
+ {
+     int idx = (blockIdx.x * blockDim.x + threadIdx.x);
+-    hist_ct[idx] = 0;
++    int total = 0;
+     for (int i=0; i<VERTICAL_BLOCK_SIZE; i++)
+-    {hist_ct[idx] += hist_temp[NUM_BINS*i+idx];}
++    {total += hist_temp[NUM_BINS*i+idx];}
++    hist_ct[idx] = total;
+ }
+ 
+ // process dataset in blocks to find maximum/minimum values for each block
+@@ -161,15 +163,14 @@
+ // use maximum/minimum values determined from previous processing to determine overall minimum/maximum for the dataset
+ __global__ void minmax_final(float *minmax_params, float *minmaxes, float *hist_parameters)
+ {
+-    minmaxes[0]=1e10;
+-    minmaxes[1]=1e-10;
++    float lo=1e10, hi=1e-10;
+     for (int i=0; i<VERTICAL_BLOCK_SIZE; i++)
+     {
+-        if (minmax_params[2*i] < minmaxes[0])
+-            minmaxes[0] = minmax_params[2*i];
+-        if (minmax_params[2*i+1] > minmaxes[1])
+-            minmaxes[1] = minmax_params[2*i+1];
++        lo = fminf(lo, minmax_params[2*i]);
++        hi = fmaxf(hi, minmax_params[2*i+1]);
+     }
++    minmaxes[0]=lo;
++    minmaxes[1]=hi;
+     hist_parameters[0] = minmaxes[0];
+     hist_parameters[1] = minmaxes[1];
+     hist_parameters[2] = (minmaxes[1] - minmaxes[0])/hist_parameters[3];
+@@ -231,9 +232,10 @@
+ __global__ void sumwake(float *wake_ct, float *wake_temp, float *source_parameters)
+ {
+     int idx = (blockIdx.x * blockDim.x + threadIdx.x);
+-    wake_ct[idx+NUM_BINS] = 0;
++    float total = 0;
+     for (int i=0; i<INTEGRATION_STEPS; i++)
+-    {wake_ct[idx+NUM_BINS] += wake_temp[NUM_BINS*i+idx];}
++    {total += wake_temp[NUM_BINS*i+idx];}
++    wake_ct[idx+NUM_BINS] = total;
+ }
+ 
+ // generate a random number for each macroparticle from the previously stored state of each number stream

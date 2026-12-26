@@ -1,0 +1,16 @@
+* -----number of divisions
+12
+* -----ring circumference (metres)
+6476.440
+* -----number of BPMS
+690
+* -----number of macroparticles in the bunch (powers of 2)
+65536
+* -----number of iterations per run
+12000
+***
+* -----absolute path and filename of wakefield datafile
+/home/lex/cockcroft/tracking-simulation/wakefield.dat
+* -----absolute path to output data directory
+/home/lex/data
+***
