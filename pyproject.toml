@@ -13,3 +13,12 @@ dependencies = [
 
 [tool.uv]
 package = false          # scripts, not something to install
+
+# Checks for mistakes, not layout: the compact style is deliberate. Run with: uv run ruff check
+[tool.ruff.lint]
+select = ["F", "W", "E9", "E711", "E712", "E713", "E714", "E721", "E722"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.8",
+]
