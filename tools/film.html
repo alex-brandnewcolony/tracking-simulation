@@ -1,0 +1,637 @@
+<!doctype html>
+<html lang="en" data-theme="{{theme}}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Longitudinal bunch instability · ILC damping ring</title>
+<script type="application/json" id="records">{{records}}</script>
+<script type="application/octet-stream" id="frames">{{frames}}</script>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;background:#fff;color:#102948;font:16px/1.5 Inter,Arial,sans-serif}
+main{max-width: min(1600px, max(960px, 156vh));margin:auto;padding:0 1vw 24px}
+#view{display:block;width:100%;cursor:grab;touch-action:pan-y;user-select:none}
+#view:active{cursor:grabbing}
+nav, .controls, label{display:flex;align-items:center;gap:12px}
+nav{flex-wrap:wrap;border-block:1px solid #d9e1ec;padding:14px 0;justify-content:space-between;margin:0 3%}
+.controls{flex:1 1 400px}
+input{min-width:100px;flex:1;accent-color:#155eb7;cursor:pointer}
+button,select{border:1px solid #c7d4e5;border-radius:6px;font:inherit;font-weight:500;font-size:15px;
+  color:inherit;background:#fff;padding:8px 12px;height:42px;cursor:pointer}
+button:hover,select:hover{background:#eef6ff}
+#play{background:#125bb1;border-color:#125bb1;width:90px;color:#fff}
+#play:hover{background:#063976}
+label{font-size:14px}
+details,p{margin:15px 3% 0;color:#405773;font-size:14px}
+summary{cursor:pointer;font-weight:600;color:#134f98}
+details p{max-width:90ch;margin-left:0}
+#notice{font-weight:500}
+.paths{display:none}
+[data-theme="dark"]{color-scheme:dark}
+[data-theme="dark"] body{background:#10161d;color:#edf1f4}
+[data-theme="dark"] nav{border-color:#35424e}
+[data-theme="dark"] input{accent-color:#8bb9d9}
+[data-theme="dark"] :is(button,select){background:#18222d;border-color:#41505e}
+[data-theme="dark"] :is(button,select):hover{background:#263443}
+[data-theme="dark"] #play{background:#8bb9d9;border-color:transparent;color:#10161d;font-weight:650}
+[data-theme="dark"] #play:hover{background:#b2d0e6}
+[data-theme="dark"] :is(p,details){color:#acbac6}
+[data-theme="dark"] summary{color:#8bb9d9}
+[data-theme="dark"] label.paths{display:flex;gap:7px;font-size:14px;cursor:pointer}
+[data-theme="dark"] p.paths{display:block}
+#trails{flex:none;min-width:0;width:16px;height:16px;accent-color:#eaba75}
+@media(max-width:730px){main{padding-top:8px}nav,.controls,label{gap:6px}button,select{font-size:14px;padding:6px}
+  label{font-size:0}#play{width:62px}nav{justify-content:flex-start}nav .controls{flex-basis:100%}}
+</style>
+<main>
+<canvas id="view" width="1920" height="1080" aria-label="Phase-space density surface, position and energy map, and rms energy spread by turn"></canvas>
+<nav aria-label="Playback">
+  <div class="controls">
+    <button id="play" type="button">Play</button>
+    <input type="range" id="frame" min="0" value="0" aria-label="Simulation turn">
+    <select id="speed" aria-label="Playback speed">
+      <option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option>
+    </select>
+  </div>
+  <label class="paths"><input id="trails" type="checkbox" checked>Macroparticle trails</label>
+  <label>Bunch <select id="run">
+    <option value="0">6.5 × 10¹¹ · Unstable</option>
+    <option value="1">1 × 10¹¹ · Stable control</option>
+  </select></label>
+  <button id="reset" type="button">Reset view</button>
+</nav>
+<p id="notice" role="status">Loading the tracked distributions…</p>
+<details>
+  <summary>How to read the simulation</summary>
+  <p>The 5 GeV bunch starts in the stationary distribution given by the Haissinski equation. Its position profile already includes the wake field. At high charge this equilibrium is unstable. Small fluctuations grow into rotating folds. Switch to the lower population at the same turn to see the stable control.</p>
+  <p>The two coordinates are longitudinal position and fractional energy deviation δ = ΔE/E₀. Height is the density of tracked macroparticles in that plane, relative to each run’s initial peak. Colour uses the square root of the same density. Both scales stay fixed in time. White contours are five percentage points apart on the surface and twenty on the map.</p>
+  <p class="paths">The points follow the same 2,048 macroparticles throughout each run. Gold marks those with initial position 48 mm ≤ z &lt; 50 mm. Short trails point back along the most recent four-turn segment. The dots on the surface sit at the local density. Switch off macroparticle trails to read the density alone.</p>
+  <p>The first frame shows the input bunch. Every four simulation turns, a 384 × 384 histogram records the distribution after the wake kick. For display only, a Gaussian filter smooths each frame in space (σ = 1.09 mm and 0.221 × 10⁻³ in δ). The viewer samples the filtered field on a 128 × 128 grid and interpolates in space. There is no time smoothing. A simulation turn spans 1/12 of the 6,476.44 m ring.</p>
+  <p>The trace uses all macroparticles at every turn, including those outside the display. The dashed reference is the mean from the saved 2009-code scan with 65,536 macroparticles over the last 300 of 12,000 turns. The two modern runs start from equilibrium, and each validation run continues to 48,000 turns.</p>
+  <p id="comparison"></p>
+</details>
+</main>
+
+<!-- An orthographic height field. Cubic B-spline interpolation of the spatially
+     filtered histogram keeps the highlights smooth without blending time steps. -->
+<script id="vertex" type="x-shader/x-vertex">#version 300 es
+precision highp float;
+uniform highp sampler2D density;
+uniform mat3 project;
+uniform vec2 centre, size;
+uniform float bins;
+uniform int mesh;
+uniform bool overhead;
+uniform bool tracers;
+uniform float scale;
+in vec4 path;
+in float gold;
+out vec2 glint;
+out vec2 uv;
+out float height, shadow;
+out vec3 normal;
+
+float field(vec2 p) {
+    vec2 x = p*bins - .5;
+    vec2 i = floor(x), t = x-i, s = 1.-t;
+    vec2 a = s*s*s/6., b = (4.-6.*t*t+3.*t*t*t)/6.;
+    vec2 d = t*t*t/6., c = 1.-a-b-d;
+    vec2 u = (i-.5+b/(a+b))/bins, v = (i+1.5+d/(c+d))/bins;
+    float low = mix(texture(density,u).r,texture(density,vec2(v.x,u.y)).r,c.x+d.x);
+    float high = mix(texture(density,vec2(u.x,v.y)).r,texture(density,v).r,c.x+d.x);
+    float f = mix(low,high,c.y+d.y)*(255./250.);
+    return f*f;
+}
+void main() {
+    // The points follow a fixed sample of macroparticle indices. Render the
+    // most recent segment in the current density field, rear samples first.
+    if (tracers) {
+        float t = float(6-gl_InstanceID)/6.;
+        uv = mix(path.xy,path.zw,.36*t);
+        height = field(uv);
+        vec3 p = project * vec3(uv-.5,height);
+        gl_Position = overhead ? vec4(uv*2.-1.,0.,1.)
+            : vec4((p.xy+centre)/size*vec2(2,-2)+vec2(-1,1),p.z/1500.-.004,1.);
+        if (any(lessThan(uv,vec2(0.))) || any(greaterThan(uv,vec2(1.)))) gl_Position=vec4(2.,2.,0.,1.);
+        gl_PointSize = scale*(overhead?1.:1.12)*(2.35+1.9*gold)*(1.-.45*t);
+        glint = vec2(gold,(.53+.46*gold)*exp(-3.*t));
+        return;
+    }
+    uv = vec2(gl_VertexID%(mesh+1),gl_VertexID/(mesh+1))/float(mesh);
+    height = field(uv);
+    if (overhead) {
+        gl_Position = vec4(uv*2.-1.,0.,1.);
+        return;
+    }
+    vec2 step = vec2(1.25/bins,0);
+    vec2 slope = vec2(field(uv+step.xy)-field(uv-step.xy),field(uv+step.yx)-field(uv-step.yx));
+    normal = normalize(vec3(-slope*length(project[2])/(2.*step.x*vec2(length(project[0]),length(project[1]))),1));
+    // Soft occlusion of the grid and valleys by the relief under broad overhead illumination.
+    shadow = 0.;
+    for(int i=0;i<12;i++) {
+        float r = .035+.018*float(i);
+        vec2 dir = vec2(cos(float(i)*2.4),sin(float(i)*2.4));
+        float f = texture(density,uv+r*(dir+vec2(-.6,.45))).r;
+        shadow += smoothstep(0.,2.*r,f*f-height-.4*r)/12.;
+    }
+    vec3 point = project * vec3(uv-.5,height);
+    gl_Position = vec4((point.xy+centre)/size*vec2(2,-2)+vec2(-1,1),point.z/1500.,1.);
+}
+</script>
+<script id="fragment" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+in vec2 uv;
+in float height, shadow;
+in vec3 normal;
+uniform bool overhead;
+uniform bool dark, printView, tracers;
+in vec2 glint;
+uniform vec3 eye;
+uniform vec3 ramp[7];
+uniform float scale;
+out vec4 colour;
+
+vec3 blue(float t) {
+    float k = clamp(t*6.,0.,5.999);
+    return mix(ramp[int(k)],ramp[int(k)+1],fract(k));
+}
+float line(float x, float w) {
+    float d = abs(fract(x+.5)-.5)/max(1e-6,fwidth(x));
+    return 1.-smoothstep(.05,w*scale+.25,d);
+}
+void main() {
+    if (tracers) {
+        vec2 d = 2.*gl_PointCoord-1.;
+        float r = dot(d,d);
+        vec3 pigment = mix(vec3(.83,.91,.97),vec3(.99,.68,.28),glint.x);
+        if (printView) {
+            vec3 dotInk = mix(vec3(.04,.18,.24),vec3(.88,.95,.97),smoothstep(.13,.44,height));
+            pigment = mix(dotInk,vec3(.91,.41,.12),glint.x);
+        }
+        colour = vec4(pigment,glint.y*(1.-smoothstep(.25,1.,r)));
+        return;
+    }
+    float major = line(height*5.,.9);
+    if (overhead) {
+        float contour = (dark?.35:.53)*major*smoothstep(.05,.15,height);
+        colour = vec4(mix(blue(sqrt(max(height,0.))),vec3(1.),contour),1.);
+        return;
+    }
+    vec3 n = normalize(normal);
+    vec3 light = normalize(vec3(-.85,-.18,1.));
+    float key = max(dot(n,light),0.);
+    float edge = pow(1.-clamp(dot(n,eye),0.,1.),3.);
+    float shine = max(dot(n,normalize(light+eye)),0.);
+    vec3 paint = blue(sqrt(max(height,0.)));
+    paint *= .60+.47*key;
+    paint += vec3(.005,.042,.088)*(.42+key);
+    paint += vec3(.72,.88,1.)*(.18*pow(shine,18.)+.29*pow(shine,90.)+.28*edge)*smoothstep(.01,.16,height);
+    float minor = line(height*20.,.65);
+    float ink = max(.44*minor,.75*major) * smoothstep(.025,.045,height);
+    paint = mix(paint,vec3(.9,.98,1.),ink);
+    // The grid is in physical coordinates, not texture pixels.
+    vec2 pos = (uv-.5)*vec2(8.4,8.5);
+    float grid = max(line(pos.x,.76),line(pos.y,.76));
+    if (printView) {
+        vec3 floorColour = ramp[0]-vec3(.014,.012,.01)-grid*vec3(.17,.15,.14);
+        vec2 border = min(uv,1.-uv)/fwidth(uv);
+        floorColour = mix(vec3(.55,.64,.68),floorColour,smoothstep(0.,1.7*scale,min(border.x,border.y)));
+        floorColour *= 1.-.095*shadow;
+        paint = blue(sqrt(max(height,0.)))*(.67+.38*key)*(1.-.15*shadow);
+        paint += vec3(.058,.068,.073)*pow(shine,9.);
+        paint = mix(paint,vec3(.97,.99,1.),.72*ink);
+        colour = vec4(mix(floorColour,paint,smoothstep(.002,.055,height)),1.);
+        return;
+    }
+    if (dark) {
+        // Matte diffuse relief. Keep contour intervals and the overhead scale fixed.
+        float front = smoothstep(.003,.06,height);
+        vec3 floorColour = ramp[0]+vec3(.014,.019,.025)+grid*vec3(.095,.115,.14);
+        vec2 border = min(uv,1.-uv)/fwidth(uv);
+        floorColour = mix(vec3(.29,.36,.42),floorColour,smoothstep(0.,1.7*scale,min(border.x,border.y)));
+        floorColour *= 1.-.34*shadow;
+        paint = blue(sqrt(max(height,0.)))*(.49+.52*key)*(1.-.24*shadow);
+        paint += vec3(.06,.075,.085)*pow(shine,9.);
+        paint = mix(paint,vec3(.91,.95,.97),.69*ink);
+        colour = vec4(mix(floorColour,paint,front),1.);
+        return;
+    }
+    vec3 paper = mix(vec3(.985,.993,1.),vec3(.73,.8,.88),.8*grid);
+    vec2 rim = min(uv,1.-uv)/fwidth(uv);
+    paper = mix(vec3(.54,.66,.78),paper,smoothstep(0.,1.6*scale,min(rim.x,rim.y)));
+    vec3 surface = mix(paper,paint,smoothstep(.0001,.027,height));
+    colour = vec4(surface*(1.-shadow*vec3(.43,.31,.20)),1.);
+}
+</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const data = JSON.parse(el("records").textContent);
+const {runs, side, turns, every} = data, total = turns / every + 1;
+const narrow = matchMedia("(max-width:730px)");
+const view = el("view"), ctx = view.getContext("2d", {alpha:false});
+const paper = document.createElement("canvas");
+const mapX=1284, mapY=204, mapSize=508;
+const dark = document.documentElement.dataset.theme==="dark";
+const printView = document.documentElement.dataset.theme==="paper";
+const blue = data.ramp || ["#ffffff","#cce3fd","#84b9f3","#338ced","#1b64be","#0e3d7e","#082449"];
+const colours = blue.map(v => v.slice(1).match(/../g).map(x => parseInt(x,16)));
+const [navy,ink,muted,rule,accent,orange,grid] = printView
+    ? [data.ink,"#37455b",data.label,"#bbc8ca",data.blue,data.amber,data.grid] : dark
+    ? [data.ink,"#c9d2da",data.label,"#374552",data.blue,data.amber,data.grid]
+    : ["#0c2544","#294664","#48617e","#d2deeb","#125eb9","#c25116","#e2eaf2"];
+const count = data.tracers || 0;
+const paths = new Float32Array(count*5);
+let coordinates;
+function showPaths() { return count && el("trails").checked }
+let frames, run=0, frame=0, scale=1, yaw=27, pitch=28, surface;
+
+// Programs are shared by the offline player and the film, which advances one frame at a time.
+function renderer() {
+    const gl = paper.getContext("webgl2", {alpha:true,antialias:true});
+    if (!gl) throw Error("Please enable WebGL 2 to view the interactive surface.");
+    const program = gl.createProgram();
+    for (const [type,source] of [[gl.VERTEX_SHADER,"vertex"], [gl.FRAGMENT_SHADER,"fragment"]]) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader,el(source).textContent);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+        gl.attachShader(program,shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+    gl.useProgram(program);
+    const uniform = name => gl.getUniformLocation(program,name);
+    const m = side*3, index = new Uint32Array(6*m*m);
+    for (let i=0,k=0;i<m;i++) for (let j=0;j<m;j++) {
+        const a=i*(m+1)+j, b=a+m+1;
+        index.set([a,a+1,b,a+1,b+1,b],k);
+        k+=6;
+    }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,index,gl.STATIC_DRAW);
+    gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+    for (const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.uniform3fv(uniform("ramp"),colours.flat().map(v=>v/255));
+    gl.uniform1i(uniform("mesh"),m);
+    gl.uniform1f(uniform("bins"),side);
+    gl.uniform1i(uniform("dark"),dark);
+    gl.uniform1i(uniform("printView"),printView);
+    const points = gl.createVertexArray(), buffer = gl.createBuffer();
+    gl.bindVertexArray(points);
+    gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+    for (const [name,n,offset] of [["path",4,0],["gold",1,16]]) {
+        const loc=gl.getAttribLocation(program,name);
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc,n,gl.FLOAT,false,20,offset);
+    }
+    gl.bindVertexArray(null);
+    function drawLayer() {
+        gl.drawElements(gl.TRIANGLES,index.length,gl.UNSIGNED_INT,0);
+        if (!showPaths()) return;
+        gl.uniform1i(uniform("tracers"),true);
+        gl.bindVertexArray(points);
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        gl.drawArraysInstanced(gl.POINTS,0,count,7);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+        gl.bindVertexArray(null);
+        gl.uniform1i(uniform("tracers"),false);
+    }
+    return (field,matrix,eye,cx,cy) => {
+        if (showPaths()) {
+            const now=(run*total+frame)*2*count, prev=frame?now-2*count:now;
+            for(let j=0,k=0;j<count;j++,k+=5) {
+                paths[k]=coordinates[now+j]/2048;
+                paths[k+1]=coordinates[now+count+j]/2048;
+                paths[k+2]=coordinates[prev+j]/2048;
+                paths[k+3]=coordinates[prev+count+j]/2048;
+            }
+            gl.bufferData(gl.ARRAY_BUFFER,paths,gl.STREAM_DRAW);
+        }
+        gl.viewport(0,0,paper.width,paper.height);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,side,side,0,gl.RED,gl.UNSIGNED_BYTE,field);
+        gl.uniformMatrix3fv(uniform("project"),false,matrix.flat());
+        gl.uniform3fv(uniform("eye"),eye);
+        gl.uniform2f(uniform("centre"),cx,cy);
+        gl.uniform2f(uniform("size"),paper.width/scale,paper.height/scale);
+        gl.uniform1f(uniform("scale"),scale);
+        gl.uniform1i(uniform("overhead"),false);
+        gl.enable(gl.DEPTH_TEST);
+        drawLayer();
+        gl.uniform1i(uniform("overhead"),true);
+        gl.viewport(mapX*scale,paper.height-(mapY+mapSize)*scale,mapSize*scale,mapSize*scale);
+        gl.disable(gl.DEPTH_TEST);
+        drawLayer();
+    };
+}
+
+function text(str,x,y,size=23,weight=450,fill=ink,align="left",angle=0) {
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.rotate(angle);
+    if (narrow.matches && size===21 && y>840) {
+        ctx.scale(1.7,1);
+        size=27;
+    }
+    ctx.fillStyle=fill;
+    if (printView) {
+        ctx.font=str==="Longitudinal bunch instability"
+            ? size+"px PlexSerif, Georgia, serif"
+            : (weight>=500?500:400)+" "+size+"px PlexSans, Arial, sans-serif";
+    } else ctx.font=weight+" "+size+"px Inter, Arial, sans-serif";
+    ctx.textAlign=align;
+    ctx.textBaseline="middle";
+    if (size>=46 && typeof str==="string" && /^[0-9.,]+$/.test(str)) {
+        // Centre each digit in a fixed cell even on systems without tabular Inter.
+        const widths=Array.from(str,ch=>(/[.,]/.test(ch) ? .3 : .63)*size);
+        let cursor=align==="right"?-widths.reduce((a,b)=>a+b):0;
+        ctx.textAlign="center";
+        widths.forEach((w,i)=>{ctx.fillText(str[i],cursor+w/2,0);cursor+=w});
+    } else ctx.fillText(str,0,0);
+    ctx.restore();
+}
+function line(x,y,x2,y2,stroke=rule,width=1.5,dash=[]) {
+    ctx.strokeStyle=stroke; ctx.lineWidth=width;
+    ctx.beginPath(); ctx.setLineDash(dash);
+    ctx.moveTo(x,y); ctx.lineTo(x2,y2); ctx.stroke();
+    ctx.setLineDash([]);
+}
+function tick(n){return String(n).replace("-","−")}
+
+function header(step) {
+    const pop = runs[run].population / 1e11;
+    if (narrow.matches) {
+        text("Longitudinal bunch instability",42,50,60,650,navy);
+        text("ILC damping ring   ·   "+data.energy+" GeV   ·   "+pop+" × 10¹¹ electrons",44,119,39,470,muted);
+        text("Turn "+step.toLocaleString("en-US"),44,186,45,620,accent);
+        text((step*data.ms).toFixed(3)+" ms",1156,186,45,560,navy,"right");
+        line(42,236,1158,236,rule,3);
+        return;
+    }
+    text("Longitudinal bunch instability",58,57,50,670,navy);
+    text("ILC damping ring    ·    "+data.energy+" GeV    ·    "+pop+" × 10¹¹ electrons    ·    "+
+         data.particles.toLocaleString("en-US")+" macroparticles",60,110,26,450,muted);
+    text("Turn",1272,60,28,500,muted);
+    text(step.toLocaleString("en-US"),1500,58,46,610,accent,"right");
+    line(1542,32,1542,82,rule,2);
+    text((step*data.ms).toFixed(3),1775,58,46,610,navy,"right");
+    text("ms",1790,60,28,500,muted);
+    text("Haissinski start    ·    "+data.divisions+" simulation turns per revolution",1856,110,23,450,muted,"right");
+    line(60,146,1860,146);
+}
+
+function relief(field) {
+    const a=yaw*Math.PI/180, b=pitch*Math.PI/180;
+    const c=Math.cos(a), s=Math.sin(a), u=Math.sin(b), v=Math.cos(b);
+    const cx=612, cy=523;
+    // Fit the base and vertical scale while orbiting. The film camera stays fixed.
+    const spanX=863*Math.abs(s), spanY=626*Math.abs(c);
+    const z=Math.min(1,452/((spanX+spanY)*u),268/Math.max(1,343*v+(spanX-spanY)*u/2));
+    const matrix=[[863*c,863*s*u,-863*s*v],[626*s,-626*c*u,626*c*v],[0,-343*v,-343*u]]
+                 .map(row=>row.map(x=>x*z));
+    const point=(x,y,h=0)=>[cx+x*matrix[0][0]+y*matrix[1][0],cy+x*matrix[0][1]+y*matrix[1][1]+h*matrix[2][1]];
+    surface(field,matrix,[s*v,-c*v,u],cx,cy);
+    const small=narrow.matches, tickSize=small?35:21;
+    if (small) {
+        ctx.drawImage(paper,0,0,1190*scale,815*scale,0,0,1190,815);
+        text("Density relative to initial peak",0,160,38,580,navy);
+        if (showPaths()) text("Gold starts at 48–50 mm",1180,160,34,500,orange,"right");
+    } else {
+        ctx.drawImage(paper,0,0,paper.width/scale,paper.height/scale);
+        text("Phase-space density",60,188,26,590,navy);
+        text("100% = initial peak",60,221,21,450,muted);
+        if (showPaths()) text("Gold marks macroparticles starting at 48–50 mm",1090,188,22,500,orange,"right");
+    }
+    const right=c>=0 ? .5 : -.5, back=s>=0 ? .5 : -.5;
+    const [x0,y0]=point(-right,-back), y1=point(-right,-back,1)[1];
+    line(x0,y0,x0,y1,"#8aa4c2",1.7);
+    const ticks=y0-y1<3*tickSize?[100]:small||y0-y1<7*tickSize?[50,100]:[0,20,40,60,80,100];
+    for (const h of ticks) {
+        if (h===0 && Math.min(Math.abs(c),Math.abs(s))<.25) continue;
+        const y=y0+(y1-y0)*h/100;
+        line(x0-7,y,x0+1,y,"#8aa4c2",1.7);
+        text(h+"%",x0-14,y,tickSize,470,muted,"right");
+    }
+    function axis(from,to,labels,title) {
+        let [x,y]=from, dx=to[0]-x, dy=to[1]-y;
+        const angle=Math.atan2(dy,dx);
+        const nx=-Math.sin(angle), ny=Math.cos(angle);
+        for (const [value,t] of labels) {
+            const px=x+t*dx, py=y+t*dy;
+            line(px,py,px+nx*7,py+ny*7,"#8aa4c2",1.5);
+            text(tick(value),px+nx*(tickSize+2),py+ny*(tickSize+2),tickSize,460,muted,"center",angle);
+        }
+        text(title,x+.5*dx+nx*2.6*tickSize,y+.5*dy+ny*2.6*tickSize,tickSize+3,540,ink,"center",angle);
+    }
+    const pos=(small?[0,40,80]:[0,20,40,60,80]).map(n=>[n,.5+Math.sign(right)*(n-40)/84]);
+    const energy=(small?[-8,0,8]:[-8,-4,0,4,8]).map(n=>[n,.5+Math.sign(back)*n/17]);
+    axis(point(-right,-right),point(right,-right),pos,"Position  (mm)");
+    axis(point(back,-back),point(back,back),energy,"δ  (× 10⁻³)");
+}
+
+function projection() {
+    const x=mapX,y=mapY,w=mapSize;
+    if (narrow.matches) ctx.drawImage(paper,x*scale,y*scale,w*scale,w*scale,x,y,w,w);
+    ctx.strokeStyle=dark?"#415364":"#aabbcf";ctx.lineWidth=1.4;ctx.strokeRect(x,y,w,w);
+    for (const n of [0,20,40,60,80]) {
+        const tx=x+(n+2)/84*w;
+        line(tx,y+w,tx,y+w+8,"#8aa4c2");
+        text(n,tx,y+w+27,22,450,muted,"center");
+    }
+    for (const n of [-8,-6,-4,-2,0,2,4,6,8]) {
+        const ty=y+(.5-n/17)*w;
+        line(x-8,ty,x,ty,"#8aa4c2");
+        text(tick(n),x-16,ty,22,450,muted,"right");
+    }
+    text("Position  (mm)",x+w/2,y+w+64,25,530,ink,"center");
+    text("Energy deviation   δ = ΔE/E₀   (× 10⁻³)",x-81,y+w/2,24,530,ink,"center",-Math.PI/2);
+    const xx=x+w+23, grad=ctx.createLinearGradient(0,y+w,0,y);
+    blue.forEach((col,i)=>grad.addColorStop(i/6,col));
+    ctx.fillStyle=grad;ctx.fillRect(xx,y,15,w);
+    for (const n of [0,20,40,60,80,100]) {
+        text(n+"%",xx+25,y+(1-Math.sqrt(n/100))*w,19,460,muted);
+    }
+    text("Longitudinal phase space",x+w/2,y-27,24,550,ink,"center");
+}
+
+function graph(step) {
+    const {trace,original}=runs[run];
+    const left=430, right=1840, y0=1008;
+    const x=t=>left+(right-left)*t/turns, y=d=>y0-(d-1.12)*137;
+    if (narrow.matches) {
+        text("RMS energy spread   "+trace[step].toFixed(3)+" × 10⁻³",40,1794,40,570,accent);
+        line(780,1794,848,1794,orange,4,[12,6]);
+        text("2009 code mean",865,1794,35,520,orange);
+        ctx.translate(91,1870);
+        ctx.scale(.735,1.25);
+        ctx.translate(-430,-847);
+    } else {
+        line(60,825,1860,825);
+        text("RMS energy spread",60,875,27,580,ink);
+        text(trace[step].toFixed(3),58,941,52,610,accent);
+        text("× 10⁻³",228,943,30,500,muted);
+        line(60,1005,104,1005,orange,3,[9,5]);
+        text("2009 code mean   "+(original*1000).toFixed(3),119,1005,21,480,orange);
+    }
+    for (const n of [1.2,1.5,1.8,2.1]) {
+        line(left,y(n),right,y(n),grid,1.4);
+        text(n.toFixed(1),left-18,y(n),21,450,muted,"right");
+    }
+    for(let t=0;t<=turns;t+=narrow.matches?1000:500){
+        line(x(t),847,x(t),y0,grid,1.4);
+        text(t===0?"Turn 0":t.toLocaleString("en-US"),x(t),1040,21,450,muted,"center");
+    }
+    line(left,y(original*1000),right,y(original*1000),orange,2.5,[10,7]);
+    const xe=x(step), ye=y(trace[step]);
+    ctx.beginPath();
+    for(let t=0;t<=step;t++)ctx.lineTo(x(t),y(trace[t]));
+    ctx.lineWidth=dark||printView?3.3:3.6;ctx.lineJoin="round";ctx.strokeStyle=accent;ctx.stroke();
+    if (!dark && !printView) {
+        ctx.lineTo(xe,y0);ctx.lineTo(left,y0);ctx.closePath();
+        const fill=ctx.createLinearGradient(0,850,0,y0);
+        fill.addColorStop(0,"#3187e535");fill.addColorStop(1,"#3187e507");
+        ctx.fillStyle=fill;ctx.fill();
+    }
+    line(xe,847,xe,y0,dark||printView?muted:"#367bce88",2);
+    ctx.beginPath();ctx.arc(xe,ye,7,0,2*Math.PI);
+    ctx.strokeStyle=dark?blue[0]:"#fff";ctx.lineWidth=5;ctx.stroke();ctx.fillStyle=dark?navy:accent;ctx.fill();
+}
+
+function draw(i) {
+    frame=i;
+    const pos=(run*total+i)*side*side, field=frames.subarray(pos,pos+side*side);
+    ctx.fillStyle=blue[0];ctx.fillRect(0,0,view.width/scale,view.height/scale);
+    header(i*every);
+    ctx.save();
+    if (narrow.matches) {ctx.translate(60,151);ctx.scale(.88,.88)}
+    relief(field);
+    ctx.restore();
+    ctx.save();
+    if (narrow.matches) {ctx.translate(587,886);ctx.scale(1.38,1.38);ctx.translate(-1538,-177)}
+    projection();
+    ctx.restore();
+    ctx.save();
+    graph(i*every);
+    ctx.restore();
+    el("frame").value=i;
+    el("frame").setAttribute("aria-valuetext","Turn "+i*every);
+}
+function resolution(s) {
+    scale=s;
+    view.width=(narrow.matches?1200:1920)*s; view.height=(narrow.matches?2170:1080)*s;
+    paper.width=1920*s; paper.height=815*s;
+    ctx.setTransform(s,0,0,s,0,0);
+}
+async function init() {
+    if (printView) {
+        await Promise.all(["400 16px PlexSerif","400 16px PlexSans","500 16px PlexSans"].map(f=>document.fonts.load(f)));
+    }
+    surface=renderer();
+    resolution(1);
+    const raw=atob(el("frames").textContent), packed=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)packed[i]=raw.charCodeAt(i);
+    const stream=new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const bytes=await new Response(stream).arrayBuffer(), texels=runs.length*total*side*side;
+    if(bytes.byteLength!==texels+runs.length*total*count*4)throw Error("Frame count mismatch.");
+    frames=new Uint8Array(bytes,0,texels);
+    if (count) {
+        coordinates=new Int16Array(bytes,texels);
+        const stride=2*count, length=stride*total;
+        for(let start=0;start<coordinates.length;start+=length)
+            for(let i=start+stride;i<start+length;i++) coordinates[i]+=coordinates[i-stride];
+    }
+    el("frame").max=total-1;
+    el("notice").textContent="Drag the surface to rotate it. Drag along the trace to seek, or use the arrow keys to step through the frames.";
+    narrow.onchange=()=>{resolution(scale);draw(frame)};
+    selectRun();
+}
+
+function selectRun() {
+    run=+el("run").value;
+    const r=runs[run], sigma=n=>(n*1000).toFixed(4)+" × 10⁻³";
+    paths.fill(0);
+    if (count) for(const j of r.gold) paths[5*j+4]=1;
+    el("comparison").textContent="At "+r.population/1e11+" × 10¹¹ electrons, the mean rms energy spread over the last 24,000 turns is "+
+        sigma(r.spread)+". The saved modern tracker scan gives "+sigma(r.tracker)+" and the 2009 code gives "+sigma(r.original)+
+        ". The mean rms bunch length here is "+(r.length*1000).toFixed(3)+" mm. At most "+r.outside+
+        " of "+data.particles.toLocaleString("en-US")+" macroparticles lie outside the plot in any frame.";
+    draw(frame);
+}
+let playing=false, clock=0, position=0, request=0;
+function animate(now) {
+    position+=Math.max(0,now-clock)*.030*Number(el("speed").value);
+    clock=now;
+    const i=Math.min(total-1,Math.floor(position));
+    if (i!==frame) draw(i);
+    if (frame===total-1) pause();
+    else request=requestAnimationFrame(animate);
+}
+function pause() {
+    cancelAnimationFrame(request);
+    playing=false;
+    el("play").textContent=frame===total-1?"Replay":"Play";
+}
+function toggle() {
+    if (!frames) return;
+    if (playing) return pause();
+    if (frame===total-1) draw(0);
+    position=frame;
+    clock=performance.now();
+    playing=true;
+    el("play").textContent="Pause";
+    request=requestAnimationFrame(animate);
+}
+function seek(i) {
+    if (!frames) return;
+    draw(Math.min(total-1,Math.max(0,i)));
+    pause();
+}
+el("play").onclick=toggle;
+el("trails").onchange=()=>{if(frames)draw(frame)};
+el("run").onchange=selectRun;
+el("frame").oninput=e=>seek(e.target.valueAsNumber);
+el("reset").onclick=()=>{yaw=27;pitch=28;draw(frame)};
+document.addEventListener("keydown",e=>{
+    if (e.target.tagName==="SELECT"||e.target.id==="trails"||e.altKey||e.ctrlKey||e.metaKey) return;
+    if (e.key==="ArrowRight" || e.key==="ArrowLeft") seek(frame+(e.key==="ArrowLeft"?-1:1));
+    else if(e.code==="Space" && e.target.tagName!=="BUTTON") toggle();
+    else return;
+    e.preventDefault();
+});
+function scrub(e,box) {
+    const x=(e.clientX-box.left)*view.width/scale/box.width;
+    const where=narrow.matches?(x-91)/(1410*.735):(x-430)/1410;
+    seek(Math.round(where*(total-1)));
+}
+let drag=null;
+view.onpointerdown=e=>{
+    if (!frames || e.button!==0) return;
+    const box=view.getBoundingClientRect();
+    if ((e.clientY-box.top)*view.height/scale/box.height>(narrow.matches?1750:830)) {
+        drag={time:true};
+        scrub(e,box);
+    } else {
+        drag={x:e.clientX,y:e.clientY,yaw,pitch};
+    }
+    view.setPointerCapture(e.pointerId);
+};
+view.onpointermove=e=>{
+    if (!drag) return;
+    const box=view.getBoundingClientRect();
+    if (drag.time) {
+        scrub(e,box);
+    } else {
+        yaw=drag.yaw+360*(e.clientX-drag.x)/box.width;
+        pitch=Math.min(62,Math.max(15,drag.pitch+90*(e.clientY-drag.y)/box.height));
+        draw(frame);
+    }
+};
+view.onlostpointercapture=()=>{drag=null};
+window.ready=init().catch(e=>{el("notice").textContent=e.message;throw e});
+</script>
+</html>

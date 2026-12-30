@@ -106,6 +106,30 @@ void bunch2009(const Ring& ring, int n, std::vector<float>& position, std::vecto
     for (int& s : seeds) s = (int)(uniform2009(seed) * 1000000);
 }
 
+// As in --save-particles: absolute positions in metres, then relative energy deviations.
+void read_bunch(const std::string& path, std::vector<float>& position, std::vector<float>& energy)
+{
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) die("cannot open " + path);
+    for (auto* v : {&position, &energy}) {
+        if (fread(v->data(), sizeof(float), v->size(), f) != v->size()) die(path + ": too few particles or incomplete file");
+        for (float x : *v) if (!std::isfinite(x)) die(path + ": non-finite particle coordinate");
+    }
+    if (fgetc(f) != EOF || ferror(f)) die(path + ": expected exactly two floats per particle");
+    fclose(f);
+}
+
+// Same window as graphs/phase-space.png. Rows go from low to high energy, columns from -2 to 82 mm.
+// Count only particles inside the window. Any missing tails can be measured from the frame total.
+constexpr int SIDE = 384;
+__global__ void phase_space(const float* ct, const float* dp, unsigned* counts)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int x = __float2int_rd((ct[i] + 0.002f) * (SIDE / 0.084f));
+    int y = __float2int_rd((dp[i] + 0.0085f) * (SIDE / 0.017f));
+    if ((unsigned)x < SIDE && (unsigned)y < SIDE) atomicAdd(&counts[y * SIDE + x], 1u);
+}
+
 int main(int argc, char** argv)
 {
     const Options o(argc, argv, true); const Ring ring; const Wake wake(o.wake); philox_self_check();
@@ -115,13 +139,29 @@ int main(int argc, char** argv)
     Report report(o);
     for (size_t which = 0; which < o.populations.size(); which++) {
         const double N = o.populations[which]; std::vector<float> position(n), energy(n); std::vector<int> seeds(n, 0);
-        if (o.random2009) bunch2009(ring, n, position, energy, seeds);
+        if (!o.start.empty()) read_bunch(o.start, position, energy);
+        else if (o.random2009) bunch2009(ring, n, position, energy, seeds);
         else { natural_bunch(ring, n, o.seed, position, energy); for (float& x : position) x += (float)ring.centre; }
         float *ct = on_gpu(position), *dp = on_gpu(energy), *table = on_gpu(std::vector<float>(wake.value.begin(), wake.value.end())), *force = on_gpu(std::vector<float>(BINS, 0.f)); int* sd = on_gpu(seeds);
         std::vector<int> e(2 * KEEP); for (int i = 0; i < KEEP; i++) { e[2 * i] = as_int(1e10f); e[2 * i + 1] = as_int(1e-10f); }
         int *extents = on_gpu(e), *fresh = on_gpu(e), *bins = on_gpu(std::vector<int>((size_t)KEEP * BINS, 0)); double* statistics = on_gpu(std::vector<double>(5 * (size_t)turns, 0.0));
         Params p{(float)ring.Vrf, (float)(ring.wrf / ring.c), (float)ring.I1, (float)ring.u0, (float)ring.quantum, (float)(N * ring.length / ring.gamma * ring.electron_radius), (float)(1 / wake.step), (int)wake.value.size(), o.seed * 7919u + (unsigned)which};
         const float per_metre = (float)(ring.bpms / ring.circumference), centre = (float)ring.centre;
+        FILE *movie = nullptr, *trails = nullptr;
+        std::vector<unsigned> frame;
+        unsigned* counts = nullptr;
+        if (o.frames) {
+            char name[64]; snprintf(name, sizeof name, "/frames_%.3e.u32", N);
+            movie = fopen((o.out + name).c_str(), "wb");
+            if (!movie) die("cannot write " + o.out + name);
+            frame.resize(SIDE * SIDE);
+            CHECK(cudaMalloc(&counts, frame.size() * sizeof(unsigned)));
+            if (o.tracers) {
+                snprintf(name, sizeof name, "/tracers_%.3e.f32", N);
+                trails = fopen((o.out + name).c_str(), "wb");
+                if (!trails) die("cannot write " + o.out + name);
+            }
+        }
         CHECK(cudaDeviceSynchronize()); const double start = seconds();
         for (int t = 0; t <= turns; t++) {
             const int slot = t % KEEP, *last = extents + 2 * ((t + KEEP - 1) % KEEP); int* now = extents + 2 * slot;
@@ -129,16 +169,44 @@ int main(int argc, char** argv)
                 CHECK(cudaMemsetAsync(bins + (size_t)slot * BINS, 0, (size_t)KEEP / 2 * BINS * 4));
                 CHECK(cudaMemcpyAsync(now, fresh, KEEP * 4, cudaMemcpyDeviceToDevice));
             }
-            if (t == turns)          particles<true, false, false><<<blocks, THREADS>>>(ct, dp, sd, force, last, now, statistics, t, per_thread, centre, p);
-            else if (o.random2009) { if (t) particles<true, true, true><<<blocks, THREADS>>>(ct, dp, sd, force, last, now, statistics, t, per_thread, centre, p);
-                                     else   particles<false, true, true><<<blocks, THREADS>>>(ct, dp, sd, force, last, now, statistics, t, per_thread, centre, p); }
-            else                   { if (t) particles<true, true, false><<<blocks, THREADS>>>(ct, dp, sd, force, last, now, statistics, t, per_thread, centre, p);
-                                     else   particles<false, true, false><<<blocks, THREADS>>>(ct, dp, sd, force, last, now, statistics, t, per_thread, centre, p); }
+            // Normally the wake kick is still pending between launches. Split the fused step on film turns
+            // so frame t sees exactly the particles behind statistics row t-1. Frame zero is the input.
+            const bool record = o.frames && t % o.frames == 0;
+            if (t && (record || t == turns))
+                particles<true, false, false><<<blocks, THREADS>>>(ct, dp, sd, force, last, now, statistics, t, per_thread, centre, p);
+            if (record) {
+                const size_t bytes = frame.size() * sizeof(unsigned);
+                CHECK(cudaMemsetAsync(counts, 0, bytes));
+                phase_space<<<n / THREADS, THREADS>>>(ct, dp, counts);
+                CHECK(cudaMemcpy(frame.data(), counts, bytes, cudaMemcpyDeviceToHost));
+                if (fwrite(frame.data(), 1, bytes, movie) != bytes) die("cannot write phase-space frame");
+            }
+            // Particle indices stay fixed throughout tracking. Each frame uses the same
+            // layout as --save-particles, restricted to the first K macroparticles.
+            if (record && trails) {
+                const size_t bytes = o.tracers * sizeof(float);
+                for (float* v : {ct, dp}) {
+                    CHECK(cudaMemcpy(position.data(), v, bytes, cudaMemcpyDeviceToHost));
+                    if (fwrite(position.data(), 1, bytes, trails) != bytes) die("cannot write tracer frame");
+                }
+            }
             if (t == turns) break;
+            if (o.random2009) {
+                if (t && !record) particles<true, true, true><<<blocks, THREADS>>>(ct, dp, sd, force, last, now, statistics, t, per_thread, centre, p);
+                else              particles<false, true, true><<<blocks, THREADS>>>(ct, dp, sd, force, last, now, statistics, t, per_thread, centre, p);
+            } else {
+                if (t && !record) particles<true, true, false><<<blocks, THREADS>>>(ct, dp, sd, force, last, now, statistics, t, per_thread, centre, p);
+                else              particles<false, true, false><<<blocks, THREADS>>>(ct, dp, sd, force, last, now, statistics, t, per_thread, centre, p);
+            }
             histogram<<<blocks, THREADS>>>(ct, now, bins + (size_t)slot * BINS, per_thread);
             wake_force<<<BINS, THREADS>>>(bins + (size_t)slot * BINS, now, table, force, n, per_metre, p);
         }
         CHECK(cudaDeviceSynchronize()); const double took = seconds() - start; CHECK(cudaGetLastError());
+        if (movie) {
+            CHECK(cudaFree(counts));
+            if (fclose(movie)) die("cannot finish writing phase-space frames");
+            if (trails && fclose(trails)) die("cannot finish writing tracer frames");
+        }
         std::vector<double> s(5 * (size_t)turns); CHECK(cudaMemcpy(s.data(), statistics, s.size() * 8, cudaMemcpyDeviceToHost)); std::vector<Turn> history(turns);
         for (int i = 0; i < turns; i++) { const double *q = &s[5 * (size_t)i], x = q[0] / n, d = q[1] / n; history[i] = {ring.centre + x, d, sqrt(q[2] / n - x * x), sqrt(q[3] / n - d * d), q[4] / n}; }
         CHECK(cudaMemcpy(position.data(), ct, 4ll * n, cudaMemcpyDeviceToHost)); CHECK(cudaMemcpy(energy.data(), dp, 4ll * n, cudaMemcpyDeviceToHost));

@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -66,13 +67,13 @@ struct Wake {
 };
 
 struct Options {
-    std::string wake = "original/data/wakefield.dat", out;
-    int particles = 65536, turns = 12000, average = 300;
+    std::string wake = "original/data/wakefield.dat", out, start;
+    int particles = 65536, turns = 12000, average = 300, frames = 0, tracers = 0;
     unsigned seed = 1;
     bool random2009 = false, save_particles = false;
     std::vector<double> populations;
 
-    static void help(const char* me, bool has2009) {
+    static void help(const char* me, bool is_simple) {
         printf("Longitudinal tracking of one electron bunch in the ILC damping ring.\n\n"
                "  %s [options]\n\n"
                "  --population N [N ...]   electrons in the bunch, e.g. 1e11 (default 1e11)\n"
@@ -84,14 +85,17 @@ struct Options {
                "  --out FOLDER             write summary.csv and one turns_N.csv per population\n"
                "  --save-particles         with --out: also particles_N.f32 (all positions, then all energy deviations)\n"
                "  --seed N                 random seed (default 1)\n", me);
-        if (has2009) printf("  --random-2009            use the 2009 program's random numbers, to compare turn by turn\n");
+        if (is_simple) printf("  --random-2009            use the 2009 program's random numbers, to compare turn by turn\n"
+                            "  --start FILE             read the initial bunch in --save-particles format\n"
+                            "  --frames EVERY           with --out: frames_N.u32, 384 x 384 counts at turn 0, EVERY, ...\n"
+                            "  --tracers K              with --frames: also tracers_N.f32, first K particles per frame\n");
     }
-    Options(int argc, char** argv, bool has2009) {
+    Options(int argc, char** argv, bool is_simple) {
         auto number = [&](int& i) { if (i + 1 >= argc) die(std::string(argv[i]) + " needs a value"); char* e; double v = strtod(argv[++i], &e);
                                     if (*e || e == argv[i]) die(std::string("not a number: ") + argv[i]); return v; };
         for (int i = 1; i < argc; i++) {
             std::string a = argv[i];
-            if (a == "--help" || a == "-h") { help(argv[0], has2009); exit(0); }
+            if (a == "--help" || a == "-h") { help(argv[0], is_simple); exit(0); }
             else if (a == "--population") { populations.push_back(number(i)); while (i + 1 < argc && argv[i + 1][0] != '-') populations.push_back(number(i)); }
             else if (a == "--scan") { double from = number(i), to = number(i), by = number(i); if (by <= 0) die("--scan needs a positive step");
                                       for (int k = 0; from + k * by <= to * (1 + 1e-9); k++) populations.push_back(from + k * by); }
@@ -101,11 +105,23 @@ struct Options {
             else if (a == "--seed") seed = (unsigned)number(i);
             else if (a == "--wake" || a == "--out") { if (i + 1 >= argc) die(a + " needs a value"); (a == "--wake" ? wake : out) = argv[++i]; }
             else if (a == "--save-particles") save_particles = true;
-            else if (a == "--random-2009" && has2009) random2009 = true;
+            else if (a == "--random-2009" && is_simple) random2009 = true;
+            else if (a == "--start" && is_simple) {
+                if (++i == argc || !argv[i][0]) die("--start needs a file");
+                start = argv[i];
+            }
+            else if ((a == "--frames" || a == "--tracers") && is_simple) {
+                double every = number(i);
+                if (!(every >= 1 && every <= INT_MAX && every == floor(every))) die(a + " needs a positive integer");
+                (a == "--frames" ? frames : tracers) = (int)every;
+            }
             else die("unknown option " + a + " (try --help)");
         }
         if (populations.empty()) populations.push_back(1e11);
         if (particles < 1024 || turns < 1) die("need at least 1024 particles and 1 turn");
+        if (frames && out.empty()) die("--frames needs --out FOLDER");
+        if (tracers && (!frames || tracers > particles)) die("--tracers needs --frames and at most --particles tracers");
+        if (random2009 && !start.empty()) die("--random-2009 supplies its own starting bunch");
         average = std::max(1, std::min(average, turns));
         if (!out.empty()) mkdir(out.c_str(), 0777);
     }

@@ -3,7 +3,7 @@
 Follows a bunch of electrons round a storage ring, turn by turn, to find out how many you can put in it before its own wake field
 makes it unstable.
 
-**It is now half a million times faster than where it started.** With a million particles, the C++ program it began as did about 0.6
+**It is now half a million times faster than where it started.** With a million macroparticles, the C++ program it began as did about 0.6
 turns a second on a 2009 processor. The improved code does 309,000 on an RTX 5090. Moving it to CUDA in 2009 made it 60 times faster,
 17 years of better graphics cards another 16, and the 2026 rewrite another 500.
 
@@ -46,7 +46,7 @@ If `nvcc` is not on your path, add `NVCC=/usr/local/cuda/bin/nvcc`.
 
 ## What it does
 
-Every turn, each of up to a million particles gets a push from the RF cavities, loses energy to synchrotron radiation, gets a random
+Every turn, each of up to a million macroparticles gets a push from the RF cavities, loses energy to synchrotron radiation, gets a random
 kick from quantum emission, and moves along the bunch. The shape of the bunch is then convolved with the wake function to find the
 kick it gives itself. The lattice is the 6.4 km ILC damping ring at 5 GeV, with the wake of 690 beam position monitors. A "turn" is a
 twelfth of a revolution.
@@ -58,20 +58,20 @@ twelfth of a revolution.
 Given the same random numbers, `modern/simple.cu` follows the 2009 code turn by turn to within 0.01 %. Below the instability, both new
 programs agree with the Haissinski equation, solved separately, to about 0.1 % in [bunch length](graphs/bunch-length.png).
 
-![Shape of the bunch at three populations, tracked particles on top of the Haissinski solution](graphs/bunch-shape.png)
+![Shape of the bunch at three populations, tracked macroparticles on top of the Haissinski solution](graphs/bunch-shape.png)
 
 ## Where the speed comes from
 
 - **Five loops tidied:** running totals kept in a variable instead of the card's main memory (`compare/quicker.patch`). Same answers.
 - **`modern/simple.cu`:** three kernels a turn instead of about thirty.
-- **`modern/tracker.cu`:** launched once for thousands of turns, with the particles kept in the chip's own fast memory throughout.
+- **`modern/tracker.cu`:** launched once for thousands of turns, with the macroparticles kept in the chip's own fast memory throughout.
 
 ## Things to know
 
 - `original/` does not run as it stands: it was put away half way through a change, and current compilers reject two of its files.
   `make original` builds a copy with a stand-in for `main.cpp`, and fixes one read past the end of an array.
 - The threshold depends on the wake field. The table here is not the one used in the dissertation, so the two differ.
-- `tracker` holds about 1.29 million particles on an RTX 5090, and fewer on smaller cards. `simple` is limited only by the card's memory.
+- `tracker` holds about 1.29 million macroparticles on an RTX 5090, and fewer on smaller cards. `simple` is limited only by the card's memory.
 - Only tested on an RTX 5090 with CUDA 12.9.
 
 ## Credits
